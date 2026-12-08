@@ -1,0 +1,107 @@
+name: GLaDOS WeChat Notify
+run-name: GLaDOS WeChat notification
+on:
+  workflow_dispatch:
+    inputs:
+      result:
+        description: Notification type
+        required: true
+        type: choice
+        default: test
+        options:
+          - test
+          - success
+          - already_checked
+          - needs_action
+          - failed
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send a WeChat template message
+        env:
+          NOTIFY_RESULT: ${{ inputs.result }}
+          WECHAT_APPID: ${{ secrets.WECHAT_APPID }}
+          WECHAT_APPSECRET: ${{ secrets.WECHAT_APPSECRET }}
+          WECHAT_TEMPLATE_ID: ${{ secrets.WECHAT_TEMPLATE_ID }}
+          WECHAT_OPENID: ${{ secrets.WECHAT_OPENID }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          messages = {
+              "test": ("GLaDOS 微信通知测试", "这是一条测试消息，未执行签到。"),
+              "success": ("签到成功", "原账号已完成今日 GLaDOS 签到。"),
+              "already_checked": ("今日已签到", "官网显示原账号今天已签到，无需重复提交。"),
+              "needs_action": ("需要你操作", "本次未完成，请到 ChatGPT 查看具体原因和操作入口。"),
+              "failed": ("未确认签到", "本次未能确认签到，请到 ChatGPT 查看详情。"),
+          }
+          outcome = os.environ.get("NOTIFY_RESULT")
+          if outcome not in messages:
+              raise SystemExit("Invalid notification type.")
+          secret_names = ("WECHAT_APPID", "WECHAT_APPSECRET", "WECHAT_TEMPLATE_ID", "WECHAT_OPENID")
+          missing = [name for name in secret_names if not os.environ.get(name, "").strip()]
+          if missing:
+              raise SystemExit("Missing GitHub Actions secrets: " + ", ".join(missing))
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect())
+          base = "https://api.weixin.qq.com"
+          def read_json(request, stage):
+              try:
+                  with opener.open(request, timeout=15) as response:
+                      result = json.load(response)
+              except urllib.error.HTTPError as exc:
+                  raise SystemExit(f"WeChat {stage}: HTTP {exc.code}.") from None
+              except (OSError, ValueError):
+                  raise SystemExit(f"WeChat {stage}: network or invalid response.") from None
+              if not isinstance(result, dict):
+                  raise SystemExit(f"WeChat {stage}: invalid response.")
+              code = result.get("errcode", 0)
+              if type(code) is not int:
+                  raise SystemExit(f"WeChat {stage}: invalid status.")
+              if code:
+                  raise SystemExit(f"WeChat {stage}: error code {code}.")
+              return result
+
+          query = urllib.parse.urlencode({
+              "grant_type": "client_credential",
+              "appid": os.environ["WECHAT_APPID"],
+              "secret": os.environ["WECHAT_APPSECRET"],
+          })
+          token = read_json(base + "/cgi-bin/token?" + query, "authentication").get("access_token")
+          if not isinstance(token, str) or not token:
+              raise SystemExit("WeChat authentication: token not returned.")
+          status, message = messages[outcome]
+          data = {
+              "touser": os.environ["WECHAT_OPENID"],
+              "template_id": os.environ["WECHAT_TEMPLATE_ID"],
+              "data": {
+                  "first": {"value": "GLaDOS 签到"},
+                  "keyword1": {"value": status},
+                  "keyword2": {"value": message},
+                  "keyword3": {"value": " "},
+                  "remark": {"value": " "},
+              },
+          }
+          url = base + "/cgi-bin/message/template/send?" + urllib.parse.urlencode({"access_token": token})
+          request = urllib.request.Request(
+              url, data=json.dumps(data, ensure_ascii=False).encode("utf-8"),
+              headers={"Content-Type": "application/json; charset=utf-8"}, method="POST",
+          )
+          receipt = read_json(request, "send")
+          if receipt.get("errcode") != 0 or not receipt.get("msgid"):
+              raise SystemExit("WeChat send: no definitive acceptance receipt; check the inbox before retrying.")
+          print("WeChat accepted the template notification.")
+          PY
