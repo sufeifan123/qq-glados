@@ -14,6 +14,10 @@ on:
           - already_checked
           - needs_action
           - failed
+      encrypted_details:
+        description: Optional RSA-OAEP SHA-256 ciphertext (no plaintext)
+        required: false
+        type: string
 
 permissions: {}
 
@@ -24,6 +28,8 @@ jobs:
     steps:
       - name: Send a WeChat template message
         env:
+          ENCRYPTED_DETAILS: ${{ inputs.encrypted_details }}
+          DETAILS_PRIVATE_KEY: ${{ secrets.WECHAT_DETAILS_RSA_PRIVATE }}
           NOTIFY_RESULT: ${{ inputs.result }}
           WECHAT_APPID: ${{ secrets.WECHAT_APPID }}
           WECHAT_APPSECRET: ${{ secrets.WECHAT_APPSECRET }}
@@ -31,6 +37,11 @@ jobs:
           WECHAT_OPENID: ${{ secrets.WECHAT_OPENID }}
         run: |
           python3 - <<'PY'
+          import base64
+          import binascii
+          import re
+          import subprocess
+          import tempfile
           import json
           import os
           import urllib.error
@@ -47,6 +58,37 @@ jobs:
           outcome = os.environ.get("NOTIFY_RESULT")
           if outcome not in messages:
               raise SystemExit("Invalid notification type.")
+          def decrypt_details(encoded, private_key):
+              try:
+                  if len(encoded) != 344:
+                      raise ValueError()
+                  ciphertext = base64.b64decode(encoded, validate=True)
+                  if len(ciphertext) != 256:
+                      raise ValueError()
+                  with tempfile.NamedTemporaryFile() as key:
+                      key.write(base64.b64decode(private_key, validate=True))
+                      key.flush()
+                      clear = subprocess.run(
+                          ["/usr/bin/openssl", "pkeyutl", "-decrypt", "-inkey", key.name,
+                           "-keyform", "DER", "-pkeyopt", "rsa_padding_mode:oaep",
+                           "-pkeyopt", "rsa_oaep_md:sha256", "-pkeyopt", "rsa_mgf1_md:sha256"],
+                          input=ciphertext, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          env={}, check=True, timeout=5,
+                      ).stdout
+                  match = re.fullmatch(rb"v1:([0-9]{1,8}):([0-9]{1,6})", clear)
+                  if match is None:
+                      raise ValueError()
+                  return tuple(int(part) for part in match.groups())
+              except (ValueError, binascii.Error, OSError, subprocess.SubprocessError):
+                  raise SystemExit("Invalid encrypted notification details; no message sent.") from None
+
+          encoded = os.environ.pop("ENCRYPTED_DETAILS", "")
+          private_key = os.environ.pop("DETAILS_PRIVATE_KEY", "")
+          details = None
+          if encoded:
+              if outcome not in ("success", "already_checked"):
+                  raise SystemExit("This notification type does not accept details.")
+              details = decrypt_details(encoded, private_key)
           secret_names = ("WECHAT_APPID", "WECHAT_APPSECRET", "WECHAT_TEMPLATE_ID", "WECHAT_OPENID")
           missing = [name for name in secret_names if not os.environ.get(name, "").strip()]
           if missing:
@@ -84,6 +126,8 @@ jobs:
           if not isinstance(token, str) or not token:
               raise SystemExit("WeChat authentication: token not returned.")
           status, message = messages[outcome]
+          if details is not None:
+              message += f" 剩余积分：{details[0]} 分；剩余天数：{details[1]} 天。"
           data = {
               "touser": os.environ["WECHAT_OPENID"],
               "template_id": os.environ["WECHAT_TEMPLATE_ID"],
