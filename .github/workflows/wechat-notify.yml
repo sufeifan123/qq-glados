@@ -127,7 +127,7 @@ jobs:
               raise SystemExit("WeChat authentication: token not returned.")
           status, message = messages[outcome]
           if details is not None:
-              message += f" 剩余积分：{details[0]} 分；剩余天数：{details[1]} 天。"
+              message = f"账号290：剩余积分：{details[0]} 分；剩余天数：{details[1]} 天。"
           data = {
               "touser": os.environ["WECHAT_OPENID"],
               "template_id": os.environ["WECHAT_TEMPLATE_ID"],
