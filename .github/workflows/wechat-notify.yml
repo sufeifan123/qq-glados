@@ -14,6 +14,15 @@ on:
           - already_checked
           - needs_action
           - failed
+          - partial
+      account_one_details:
+        description: Optional plaintext details for account one (visible in the public run)
+        required: false
+        type: string
+      account_two_details:
+        description: Optional plaintext details for account two (visible in the public run)
+        required: false
+        type: string
       encrypted_details:
         description: Optional RSA-OAEP SHA-256 ciphertext (no plaintext)
         required: false
@@ -28,6 +37,8 @@ jobs:
     steps:
       - name: Send a WeChat template message
         env:
+          ACCOUNT_ONE_DETAILS: ${{ inputs.account_one_details }}
+          ACCOUNT_TWO_DETAILS: ${{ inputs.account_two_details }}
           ENCRYPTED_DETAILS: ${{ inputs.encrypted_details }}
           DETAILS_PRIVATE_KEY: ${{ secrets.WECHAT_DETAILS_RSA_PRIVATE }}
           NOTIFY_RESULT: ${{ inputs.result }}
@@ -54,6 +65,7 @@ jobs:
               "already_checked": ("今日已签到", "官网显示原账号今天已签到，无需重复提交。"),
               "needs_action": ("需要你操作", "本次未完成，请到 ChatGPT 查看具体原因和操作入口。"),
               "failed": ("未确认签到", "本次未能确认签到，请到 ChatGPT 查看详情。"),
+              "partial": ("部分签到成功", "部分账号未完成签到，请查看详情。"),
           }
           outcome = os.environ.get("NOTIFY_RESULT")
           if outcome not in messages:
@@ -89,6 +101,14 @@ jobs:
               if outcome not in ("success", "already_checked"):
                   raise SystemExit("This notification type does not accept details.")
               details = decrypt_details(encoded, private_key)
+          account_one = os.environ.pop("ACCOUNT_ONE_DETAILS", "").strip()
+          account_two = os.environ.pop("ACCOUNT_TWO_DETAILS", "").strip()
+          if account_one or account_two:
+              if encoded:
+                  raise SystemExit("Use either plaintext account details or encrypted details, not both.")
+              for value in (account_one, account_two):
+                  if len(value) > 120 or any(ord(ch) < 32 for ch in value):
+                      raise SystemExit("Invalid plaintext account details; no message sent.")
           secret_names = ("WECHAT_APPID", "WECHAT_APPSECRET", "WECHAT_TEMPLATE_ID", "WECHAT_OPENID")
           missing = [name for name in secret_names if not os.environ.get(name, "").strip()]
           if missing:
@@ -134,8 +154,8 @@ jobs:
               "data": {
                   "first": {"value": "GLaDOS 签到"},
                   "keyword1": {"value": status},
-                  "keyword2": {"value": message},
-                  "keyword3": {"value": " "},
+                  "keyword2": {"value": account_one or message},
+                  "keyword3": {"value": account_two or " "},
                   "remark": {"value": " "},
               },
           }
