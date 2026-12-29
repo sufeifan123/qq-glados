@@ -23,6 +23,10 @@ on:
         description: Optional plaintext details for account two (visible in the public run)
         required: false
         type: string
+      account_three_details:
+        description: Optional plaintext details for account three (visible in the public run)
+        required: false
+        type: string
       encrypted_details:
         description: Optional RSA-OAEP SHA-256 ciphertext (no plaintext)
         required: false
@@ -39,6 +43,7 @@ jobs:
         env:
           ACCOUNT_ONE_DETAILS: ${{ inputs.account_one_details }}
           ACCOUNT_TWO_DETAILS: ${{ inputs.account_two_details }}
+          ACCOUNT_THREE_DETAILS: ${{ inputs.account_three_details }}
           ENCRYPTED_DETAILS: ${{ inputs.encrypted_details }}
           DETAILS_PRIVATE_KEY: ${{ secrets.WECHAT_DETAILS_RSA_PRIVATE }}
           NOTIFY_RESULT: ${{ inputs.result }}
@@ -103,10 +108,11 @@ jobs:
               details = decrypt_details(encoded, private_key)
           account_one = os.environ.pop("ACCOUNT_ONE_DETAILS", "").strip()
           account_two = os.environ.pop("ACCOUNT_TWO_DETAILS", "").strip()
-          if account_one or account_two:
+          account_three = os.environ.pop("ACCOUNT_THREE_DETAILS", "").strip()
+          if account_one or account_two or account_three:
               if encoded:
                   raise SystemExit("Use either plaintext account details or encrypted details, not both.")
-              for value in (account_one, account_two):
+              for value in (account_one, account_two, account_three):
                   if len(value) > 120 or any(ord(ch) < 32 for ch in value):
                       raise SystemExit("Invalid plaintext account details; no message sent.")
           secret_names = ("WECHAT_APPID", "WECHAT_APPSECRET", "WECHAT_TEMPLATE_ID", "WECHAT_OPENID")
@@ -156,7 +162,7 @@ jobs:
                   "keyword1": {"value": status},
                   "keyword2": {"value": account_one or message},
                   "keyword3": {"value": account_two or " "},
-                  "remark": {"value": " "},
+                  "remark": {"value": account_three or " "},
               },
           }
           url = base + "/cgi-bin/message/template/send?" + urllib.parse.urlencode({"access_token": token})
